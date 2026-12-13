@@ -787,7 +787,7 @@ mg_decide_userlist (session *sess, gboolean switch_to_current)
 	if (sess->gui == mg_gui && switch_to_current)
 		sess = current_tab;
 
-	if (prefs.hex_gui_ulist_hide || (sess->server->discord_guild && !mg_is_userlist_and_tree_combined ()))
+	if (prefs.hex_gui_ulist_hide)
 	{
 		mg_userlist_showhide (sess, FALSE);
 		return;
@@ -880,6 +880,9 @@ mg_populate (session *sess)
 			gtk_widget_show (gui->topic_bar);
 	}
 
+	if (gui->discord_members)
+		gtk_widget_set_visible (gui->discord_members, sess->discord_channel != 0);
+	gtk_widget_set_visible (gui->button_box_parent, !sess->discord_channel);
 	if (sess->server->discord_guild)
 	{
 		gtk_widget_hide (gui->topicbutton_box);

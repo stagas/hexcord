@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/ayn2op/arikawa/v3/discord"
 	"github.com/ayn2op/arikawa/v3/gateway"
@@ -77,6 +78,77 @@ func (b *bridge) sendOrder(ids []discord.GuildID) {
 	fields := []string{"order"}
 	for _, id := range ids {
 		fields = append(fields, id.String())
+	}
+	b.emit(fields...)
+}
+
+// Direct conversations have no guild. Give them a separate local tree
+// parent and retain the real channel IDs for all Discord API calls.
+func isDM(c *discord.Channel) bool {
+	return c.Type == discord.DirectMessage || c.Type == discord.GroupDM
+}
+
+func (b *bridge) dmName(c discord.Channel) string {
+	if c.Name != "" {
+		return c.Name
+	}
+	var names []string
+	for _, user := range c.DMRecipients {
+		name := user.DisplayOrUsername()
+		if c.Type == discord.DirectMessage && b.state != nil {
+			friend, ok := b.state.RelationshipState.FullRelationship(user.ID)
+			if ok && friend.Type == discord.FriendRelationship && friend.Nickname != nil {
+				name = cmp.Or(*friend.Nickname, name)
+			}
+		}
+		names = append(names, cmp.Or(name, user.ID.String()))
+	}
+	return cmp.Or(strings.Join(names, ", "), "Conversation "+c.ID.String())
+}
+
+func (b *bridge) privateChannels() {
+	// Arikawa merges the READY and READY_SUPPLEMENTAL recipients here.
+	channels, _ := b.state.Cabinet.PrivateChannels()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.writeDMList(channels)
+}
+
+func (b *bridge) writeDMList(channels []discord.Channel) {
+	activity := func(c discord.Channel) discord.MessageID {
+		if c.LastMessageID.IsValid() {
+			return max(c.LastMessageID, b.dmLatest[c.ID])
+		}
+		return max(discord.MessageID(c.ID), b.dmLatest[c.ID])
+	}
+	slices.SortFunc(channels, func(a, c discord.Channel) int {
+		return cmp.Compare(activity(c), activity(a))
+	})
+	b.emit("guild", "dm", "Direct Messages")
+	b.emit("begin", "dm")
+	count := 0
+	for _, c := range channels {
+		if !isDM(&c) {
+			continue
+		}
+		b.emit("channel", "dm", c.ID.String(), b.dmName(c), c.Topic)
+		count++
+	}
+	b.emit("end", "dm", fmt.Sprint(count))
+}
+
+func (b *bridge) participants(ch *discord.Channel) {
+	users := slices.Clone(ch.DMRecipients)
+	if me, err := b.state.Cabinet.Me(); err == nil {
+		users = append(users, *me)
+	}
+	fields := []string{"members", ch.ID.String(), "0", fmt.Sprint(len(users)), "false"}
+	for _, user := range users {
+		var status string
+		if p, err := b.state.Cabinet.Presence(0, user.ID); err == nil {
+			status = string(p.Status)
+		}
+		fields = append(fields, user.DisplayOrUsername(), "@"+user.Username, status)
 	}
 	b.emit(fields...)
 }
@@ -177,6 +249,7 @@ func (b *bridge) onEvent(ev gateway.Event) {
 	switch e := ev.(type) {
 	case *gateway.ReadyEvent:
 		b.emit("ready", e.User.Username)
+		b.privateChannels()
 		b.order = guildOrder{}
 		b.order.update(e.UserSettings)
 		byID := make(map[discord.GuildID]int, len(e.Guilds))
@@ -200,6 +273,9 @@ func (b *bridge) onEvent(ev gateway.Event) {
 			b.sendOrder(b.order.ids())
 		}
 	case *gateway.ReadySupplementalEvent:
+		if len(e.LazyPrivateChannels) > 0 {
+			b.privateChannels()
+		}
 		// Some memberships arrive only in the second READY payload.
 		ready := b.state.Ready()
 		for i, members := range e.MergedMembers {
@@ -229,11 +305,30 @@ func (b *bridge) onEvent(ev gateway.Event) {
 			b.emit("remove", e.ID.String())
 		}
 	case *gateway.ChannelCreateEvent:
-		b.refresh(e.GuildID)
+		if isDM(&e.Channel) {
+			b.privateChannels()
+		} else {
+			b.refresh(e.GuildID)
+		}
 	case *gateway.ChannelDeleteEvent:
-		b.refresh(e.GuildID)
+		if isDM(&e.Channel) {
+			b.privateChannels()
+		} else {
+			b.refresh(e.GuildID)
+		}
 	case *gateway.ChannelUpdateEvent:
-		b.refresh(e.GuildID)
+		if isDM(&e.Channel) {
+			b.privateChannels()
+			b.mu.Lock()
+			if b.memberChannel == e.ID {
+				if ch, err := b.state.Cabinet.Channel(e.ID); err == nil {
+					b.participants(ch)
+				}
+			}
+			b.mu.Unlock()
+		} else {
+			b.refresh(e.GuildID)
+		}
 	case *gateway.ThreadCreateEvent:
 		b.refresh(e.GuildID)
 	case *gateway.ThreadUpdateEvent:
@@ -250,7 +345,69 @@ func (b *bridge) onEvent(ev gateway.Event) {
 		if me, err := b.state.Cabinet.Me(); err == nil && e.User.ID == me.ID {
 			b.refresh(e.GuildID)
 		}
+	case *gateway.GuildMemberListUpdateEvent:
+		b.mu.Lock()
+		b.showMembers(e)
+		b.mu.Unlock()
 	case *gateway.MessageCreateEvent:
 		b.live(e.Message)
 	}
+}
+
+// Follow Discordo's memberstree. A guild can have several permission-specific
+// lists. Only display the one belonging to the currently selected channel.
+func (b *bridge) requestMembers(id discord.ChannelID, page int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.memberChannel, b.memberPage = id, page
+	if b.state != nil {
+		if ch, err := b.state.Cabinet.Channel(id); err == nil {
+			if isDM(ch) {
+				b.participants(ch)
+				return
+			}
+			b.state.MemberState.RequestMemberList(ch.GuildID, id, page)
+			b.showMembers(nil)
+			return
+		}
+	}
+	b.emit("members", id.String(), "0", "0", "unavailable")
+}
+
+// Called under b.mu. One record replaces a page atomically, including after
+// INSERT, DELETE and INVALIDATE operations applied by Ningen.
+func (b *bridge) showMembers(event *gateway.GuildMemberListUpdateEvent) {
+	id := b.memberChannel
+	if !id.IsValid() {
+		return
+	}
+	ch, err := b.state.Cabinet.Channel(id)
+	if err != nil || isDM(ch) || (event != nil && event.GuildID != ch.GuildID) {
+		return
+	}
+	ms := b.state.MemberState
+	key := ms.ListID(ch)
+	if event != nil && event.ID != key {
+		return
+	}
+	list, err := ms.GetMemberListDirect(ch.GuildID, key)
+	if err != nil {
+		return
+	}
+	total := list.TotalVisible()
+	rows := total
+	list.ViewGroups(func(groups []gateway.GuildMemberListGroup) { rows += len(groups) })
+	page := b.memberPage
+	fields := []string{"members", id.String(), fmt.Sprint(page), fmt.Sprint(total), fmt.Sprint(rows > (page+1)*100)}
+	list.ViewItems(func(items []gateway.GuildMemberListOpItem) {
+		for i := page * 100; i < min(len(items), (page+1)*100); i++ {
+			m := items[i].Member
+			if m == nil {
+				continue
+			}
+			name := cmp.Or(m.Nick, m.User.DisplayName, m.User.Username)
+			fields = append(fields, name, "@"+m.User.Username, string(m.Presence.Status))
+		}
+	})
+	b.emit(fields...)
 }

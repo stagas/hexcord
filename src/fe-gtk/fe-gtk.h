@@ -134,6 +134,7 @@ typedef struct session_gui
 		*note_book,
 		*main_table,
 		*user_tree,	/* GtkTreeView */
+		*discord_members, *discord_names, *discord_count, *discord_prev, *discord_next,
 		*user_box,	/* userlist box */
 		*button_box_parent,
 		*button_box,	/* userlist buttons' box */
@@ -174,6 +175,7 @@ typedef struct session_gui
 	int pane_right_size;
 
 	guint16 is_tab;	/* is tab or toplevel? */
+	guint discord_page;
 	guint16 ul_hidden;	/* userlist hidden? */
 
 } session_gui;

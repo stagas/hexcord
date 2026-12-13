@@ -25,13 +25,16 @@ import (
 var errInvalidToken = errors.New("invalid token")
 
 type bridge struct {
-	client  *api.Client
-	state   *ningen.State
-	output  io.Writer
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	opened  map[discord.ChannelID]*timeline
-	order   guildOrder // owned by the synchronous gateway handler
+	client        *api.Client
+	state         *ningen.State
+	output        io.Writer
+	writeMu       sync.Mutex
+	mu            sync.Mutex
+	opened        map[discord.ChannelID]*timeline
+	dmLatest      map[discord.ChannelID]discord.MessageID
+	memberChannel discord.ChannelID
+	memberPage    int
+	order         guildOrder // owned by the synchronous gateway handler
 }
 
 type timeline struct {
@@ -79,6 +82,17 @@ func (b *bridge) message(t *timeline, m discord.Message) {
 func (b *bridge) live(m discord.Message) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.state != nil && !m.GuildID.IsValid() {
+		if ch, err := b.state.Cabinet.Channel(m.ChannelID); err == nil && isDM(ch) {
+			if b.dmLatest == nil {
+				b.dmLatest = make(map[discord.ChannelID]discord.MessageID)
+			}
+			if m.ID > b.dmLatest[m.ChannelID] {
+				b.dmLatest[m.ChannelID] = m.ID
+				b.emit("dmactivity", m.ChannelID.String())
+			}
+		}
+	}
 	if t := b.opened[m.ChannelID]; t != nil {
 		if t.loading {
 			t.pending = append(t.pending, m)
@@ -89,11 +103,6 @@ func (b *bridge) live(m discord.Message) {
 }
 
 func (b *bridge) history(id discord.ChannelID) {
-	if b.state != nil {
-		if ch, err := b.state.Cabinet.Channel(id); err == nil {
-			b.state.MemberState.Subscribe(ch.GuildID)
-		}
-	}
 	b.mu.Lock()
 	t := &timeline{loading: true}
 	b.opened[id] = t
@@ -130,6 +139,13 @@ func (b *bridge) command(line string) {
 	}
 	id := discord.ChannelID(n)
 	switch fields[0] {
+	case "members":
+		if len(fields) == 3 {
+			page, err := strconv.Atoi(fields[2])
+			if err == nil && page >= 0 && page < 100000 {
+				b.requestMembers(id, page)
+			}
+		}
 	case "open":
 		b.history(id)
 	case "close":

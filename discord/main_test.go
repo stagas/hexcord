@@ -195,7 +195,24 @@ func TestGateway(t *testing.T) {
 			"merged_members":[[{"user_id":"99","roles":[]}]]}}`)
 		write(`{"op":0,"s":2,"t":"READY_SUPPLEMENTAL","d":{}}`)
 		write(`{"op":0,"s":3,"t":"CHANNEL_CREATE","d":{"id":"103","name":"news","type":0,"guild_id":"100"}}`)
-		write(`{"op":0,"s":4,"t":"MESSAGE_CREATE","d":{"id":"105","channel_id":"101","guild_id":"100","content":"live message","author":{"id":"88","username":"guest"}}}`)
+		for {
+			var sub struct {
+				D gateway.GuildSubscriptionsBulkCommand
+			}
+			if err := c.ReadJSON(&sub); err != nil {
+				return
+			}
+			if ranges := sub.D.Subscriptions[100].Channels[101]; len(ranges) > 0 && ranges[0] == [2]int{0, 99} {
+				break
+			}
+		}
+		write(`{"op":0,"s":4,"t":"GUILD_MEMBER_LIST_UPDATE","d":{"guild_id":"100","id":"restricted","online_count":1,
+			"ops":[{"op":"SYNC","range":[0,99],"items":[{"member":{"user":{"id":"55","username":"private-user"}}}]}]}}`)
+		write(`{"op":0,"s":5,"t":"GUILD_MEMBER_LIST_UPDATE","d":{"guild_id":"100","id":"everyone","online_count":104,
+			"ops":[{"op":"SYNC","range":[0,99],"items":[{"member":{"user":{"id":"88","username":"guest"},"nick":"Guest name","presence":{"status":"online"}}}]}]}}`)
+		write(`{"op":0,"s":6,"t":"GUILD_MEMBER_LIST_UPDATE","d":{"guild_id":"100","id":"everyone","online_count":104,
+			"ops":[{"op":"UPDATE","index":0,"item":{"member":{"user":{"id":"88","username":"guest"},"nick":"New name","presence":{"status":"idle"}}}}]}}`)
+		write(`{"op":0,"s":7,"t":"MESSAGE_CREATE","d":{"id":"105","channel_id":"101","guild_id":"100","content":"live message","author":{"id":"88","username":"guest"}}}`)
 		for {
 			if _, _, err := c.ReadMessage(); err != nil {
 				return
@@ -222,10 +239,16 @@ func TestGateway(t *testing.T) {
 		select {
 		case line := <-lines:
 			got += line + "\n"
-			if strings.Contains(line, "#hidden") {
+			if line == "synced\t1" {
+				b.command("members\t101\t0")
+			}
+			if strings.Contains(line, "private-user") || strings.Contains(line, "#hidden") {
 				t.Fatal("hidden channel exposed")
 			}
 			if strings.Contains(line, "live message") {
+				if !strings.Contains(got, "members\t101\t0\t104\ttrue\tGuest name\t@guest\tonline") || !strings.Contains(got, "New name\t@guest\tidle") {
+					t.Fatal(got)
+				}
 				if !strings.Contains(got, "#news") || !strings.Contains(got, "channel\t100\t101\t#general") || !strings.Contains(got, "synced\t1") {
 					t.Fatal(got)
 				}
@@ -236,5 +259,27 @@ func TestGateway(t *testing.T) {
 		case <-timeout:
 			t.Fatalf("gateway timed out: %q", got)
 		}
+	}
+}
+
+func TestPrivateChannels(t *testing.T) {
+	var out bytes.Buffer
+	b := testBridge(&out)
+	channels := []discord.Channel{
+		{ID: 11, Type: discord.DirectMessage, DMRecipients: []discord.User{{Username: "sam", DisplayName: "Sam"}}},
+		{ID: 12, Type: discord.GroupDM, LastMessageID: 80, DMRecipients: []discord.User{{Username: "sam"}, {Username: "jo"}}},
+		{ID: 13, Type: discord.GroupDM, LastMessageID: 40, Name: "Book club"},
+		{ID: 14, Type: discord.GuildText, Name: "server-only"},
+	}
+	b.writeDMList(channels)
+	want := "guild\tdm\tDirect Messages\nbegin\tdm\nchannel\tdm\t12\tsam, jo\t\nchannel\tdm\t13\tBook club\t\nchannel\tdm\t11\tSam\t\nend\tdm\t3\n"
+	if out.String() != want {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	b.dmLatest = map[discord.ChannelID]discord.MessageID{11: 95}
+	b.writeDMList(channels)
+	if !strings.HasPrefix(out.String(), "guild\tdm\tDirect Messages\nbegin\tdm\nchannel\tdm\t11\tSam") {
+		t.Fatal(out.String())
 	}
 }

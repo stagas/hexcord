@@ -13,6 +13,10 @@ Connecting switches to Tree view. Expand **Discord → ◆ Server → Category**
 
 Account logins use Discordo's server ordering. HexCord lists standalone servers in their saved positions, then walks Discord's folder list in order, keeping the servers from each folder together. All servers remain directly under **Discord**. Servers missing from the saved list appear at the end. When Discord sends updated positions or folders, the tree reorders in place. OAuth2 logins use the membership order returned by the REST API.
 
+Expand **Discord → Direct Messages** above the servers to see existing one-to-one and group conversations in recent activity order. Select a conversation to load its history and participants, then use the usual chat input to reply. Sending or receiving a DM moves the conversation to the top. Starting a new DM with someone outside the list is not yet supported. DMs require an account login.
+
+On an account login, the right-hand panel shows the members Discord makes visible for the selected channel. It uses server nicknames, then display names, then usernames. Hover over a name for the username. Use the arrows below the list to browse additional pages. Discord can omit offline members, especially in large servers. The OAuth2 membership list does not include this gateway feature.
+
 The topic bar shows the channel topic. The last 50 messages load when you select a channel. HexCord uses Discord IDs to route messages, including when names repeat or a channel moves between categories.
 
 | Authorization value | Access |
@@ -22,7 +26,7 @@ The topic bar shows the channel topic. The last 50 messages load when you select
 
 Check **Remember key and connect on startup** when signing in to save the key after a successful login. HexCord stores it in the desktop password store (Secret Service on Linux, Credential Manager on Windows) for this profile. Only the `discord_auto` preference goes in the settings file. **Disconnect** ends the current session. **Forget Key** deletes the saved key and disables automatic login. The token passes to the helper through a private stdin pipe. Keep tokens out of chat and screenshots.
 
-Discord supports one account at a time and basic text chat. The tree shows voice and forum channels and available threads. Voice calls, direct messages, uploads, edits, and reactions are outside this version. Use an IRC tab for IRC commands. Type `//` to send a literal leading slash.
+Discord supports one account at a time and basic text chat. The tree shows voice and forum channels and available threads. Voice calls, uploads, edits, and reactions are outside this version. Use an IRC tab for IRC commands. Type `//` to send a literal leading slash.
 
 ## First launch and data
 

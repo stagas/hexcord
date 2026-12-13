@@ -16,11 +16,13 @@
 #include "../common/util.h"
 #include "fe-gtk.h"
 #include "maingui.h"
+#include "palette.h"
 #include "menu.h"
 #include "discord.h"
 #include "chanview.h"
 
 #define STATUS_ID G_MAXUINT64
+#define DM_ID (STATUS_ID - 1)
 
 /* All session and widget access stays on the GTK thread. Each asynchronous
  * operation holds its own stream reference, so a reconnect cannot consume a
@@ -33,6 +35,15 @@ static gboolean writing;
 static GHashTable *guilds, *channels;
 static char username[NICKLEN];
 static gboolean clearing;
+static guint member_timeout;
+
+static void
+cancel_member_timeout (void)
+{
+	if (member_timeout)
+		g_source_remove (member_timeout);
+	member_timeout = 0;
+}
 
 static void
 release_line (char *line)
@@ -112,6 +123,7 @@ save_key (const char *key)
 void
 discord_stop (void)
 {
+	cancel_member_timeout ();
 	startup_pending = FALSE;
 	g_clear_pointer (&pending_key, release_line);
 	if (process)
@@ -175,9 +187,130 @@ discord_send (session *sess, const char *text)
 		enqueue (g_strdup_printf ("send\t%" G_GUINT64_FORMAT "\t%s\n", sess->discord_channel, text));
 }
 
+/* Keep the Discord list separate from IRC nick actions and mode buttons. */
+static gboolean
+members_unavailable (gpointer data)
+{
+	member_timeout = 0;
+	if (current_tab && current_tab->discord_channel && current_tab->gui->discord_count)
+		gtk_label_set_text (GTK_LABEL (current_tab->gui->discord_count), _("Members unavailable"));
+	return FALSE;
+}
+
+static void
+request_page (session *sess, guint page)
+{
+	session_gui *gui = sess->gui;
+	GtkTreeModel *model = gtk_tree_view_get_model (GTK_TREE_VIEW (gui->discord_names));
+	cancel_member_timeout ();
+	gui->discord_page = page;
+	gtk_widget_set_visible (gtk_widget_get_parent (gui->discord_next), page > 0);
+	gtk_list_store_clear (GTK_LIST_STORE (model));
+	gtk_label_set_text (GTK_LABEL (gui->discord_count), output ? _("Loading members…") : _("Disconnected"));
+	gtk_widget_set_sensitive (gui->discord_prev, page > 0);
+	gtk_widget_set_sensitive (gui->discord_next, FALSE);
+	if (output && !clearing)
+	{
+		member_timeout = g_timeout_add_seconds (12, members_unavailable, NULL);
+		enqueue (g_strdup_printf ("members\t%" G_GUINT64_FORMAT "\t%u\n", sess->discord_channel, page));
+	}
+}
+
+static void
+change_page (GtkWidget *button, session_gui *gui)
+{
+	if (current_tab && current_tab->gui == gui && current_tab->discord_channel)
+		request_page (current_tab, gui->discord_page + (button == gui->discord_next ? 1 : -1));
+}
+
+static void
+create_members (session_gui *gui)
+{
+	GtkWidget *box, *scroll, *bar, *tree;
+	GtkListStore *store;
+	GtkCellRenderer *renderer;
+
+	gui->discord_members = box = gtk_vbox_new (FALSE, 3);
+	gtk_box_pack_start (GTK_BOX (gui->user_box), box, TRUE, TRUE, 0);
+	gui->discord_count = gtk_label_new (NULL);
+	gtk_label_set_ellipsize (GTK_LABEL (gui->discord_count), PANGO_ELLIPSIZE_END);
+	gtk_box_pack_start (GTK_BOX (box), gui->discord_count, FALSE, FALSE, 2);
+	scroll = gtk_scrolled_window_new (NULL, NULL);
+	gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_box_pack_start (GTK_BOX (box), scroll, TRUE, TRUE, 0);
+	store = gtk_list_store_new (2, G_TYPE_STRING, G_TYPE_STRING);
+	gui->discord_names = tree = gtk_tree_view_new_with_model (GTK_TREE_MODEL (store));
+	g_object_unref (store);
+	gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (tree), FALSE);
+	gtk_tree_view_set_tooltip_column (GTK_TREE_VIEW (tree), 1);
+	renderer = gtk_cell_renderer_text_new ();
+	g_object_set (renderer, "ellipsize", PANGO_ELLIPSIZE_END, NULL);
+	gtk_tree_view_insert_column_with_attributes (GTK_TREE_VIEW (tree), -1, "", renderer, "text", 0, NULL);
+	if (prefs.hex_gui_ulist_style)
+	{
+		gtk_widget_set_style (tree, input_style);
+		gtk_widget_modify_base (tree, GTK_STATE_NORMAL, &colors[COL_BG]);
+	}
+	gtk_container_add (GTK_CONTAINER (scroll), tree);
+	bar = gtk_hbox_new (TRUE, 2);
+	gtk_box_pack_start (GTK_BOX (box), bar, FALSE, FALSE, 0);
+	gui->discord_prev = gtk_button_new_with_label ("‹");
+	gui->discord_next = gtk_button_new_with_label ("›");
+	gtk_widget_set_tooltip_text (gui->discord_prev, _("Previous members"));
+	gtk_widget_set_tooltip_text (gui->discord_next, _("More members"));
+	gtk_box_pack_start (GTK_BOX (bar), gui->discord_prev, TRUE, TRUE, 0);
+	gtk_box_pack_start (GTK_BOX (bar), gui->discord_next, TRUE, TRUE, 0);
+	g_signal_connect (gui->discord_prev, "clicked", G_CALLBACK (change_page), gui);
+	g_signal_connect (gui->discord_next, "clicked", G_CALLBACK (change_page), gui);
+	gtk_widget_show_all (box);
+}
+
+static void
+show_members (session *sess, char **f, guint n)
+{
+	session_gui *gui = sess->gui;
+	GtkListStore *store;
+	GtkTreeIter iter;
+	guint i;
+	gboolean more, valid;
+	char *heading;
+	if (sess != current_tab || !gui->discord_members || gui->discord_page != g_ascii_strtoull (f[2], NULL, 10))
+		return;
+	cancel_member_timeout ();
+	store = GTK_LIST_STORE (gtk_tree_view_get_model (GTK_TREE_VIEW (gui->discord_names)));
+	more = !strcmp (f[4], "true");
+	heading = !strcmp (f[4], "unavailable") ? g_strdup (_("Members unavailable")) :
+	          g_strdup_printf (_("Members (%s)"), f[3]);
+	gtk_label_set_text (GTK_LABEL (gui->discord_count), heading);
+	g_free (heading);
+	gtk_widget_set_sensitive (gui->discord_next, more);
+	gtk_widget_set_visible (gtk_widget_get_parent (gui->discord_next), more || gui->discord_page);
+	valid = gtk_tree_model_get_iter_first (GTK_TREE_MODEL (store), &iter);
+	for (i = 5; i + 2 < n; i += 3)
+	{
+		const char *status = f[i+2];
+		char *label = g_strdup_printf ("%s  %s", !*status || !strcmp (status, "offline") ? "○" : "●", f[i]);
+		char *tip = g_markup_escape_text (f[i+1], -1);
+		if (!valid)
+			gtk_list_store_append (store, &iter);
+		gtk_list_store_set (store, &iter, 0, label, 1, tip, -1);
+		g_free (label);
+		g_free (tip);
+		valid = gtk_tree_model_iter_next (GTK_TREE_MODEL (store), &iter);
+	}
+	while (valid)
+		valid = gtk_list_store_remove (store, &iter);
+}
+
 void
 discord_focus (session *sess)
 {
+	if (sess->discord_channel)
+	{
+		if (!sess->gui->discord_members)
+			create_members (sess->gui);
+		request_page (sess, 0);
+	}
 	if (output && !clearing && sess->discord_channel && !sess->discord_loaded)
 	{
 		sess->discord_loaded = TRUE;
@@ -228,7 +361,7 @@ static session *
 guild_tab (guint64 id, const char *name)
 {
 	session *sess = g_hash_table_lookup (guilds, &id);
-	char *label = id == STATUS_ID ? g_strdup (name) : g_strdup_printf ("◆ %s", name);
+	char *label = (id == STATUS_ID || id == DM_ID) ? g_strdup (name) : g_strdup_printf ("◆ %s", name);
 	if (!sess)
 	{
 		server *serv = server_new ();
@@ -328,7 +461,7 @@ event (char **f, guint n)
 	session *parent, *sess, *status;
 	if (n < 2)
 		return;
-	id = g_ascii_strtoull (f[1], NULL, 10);
+	id = !strcmp (f[1], "dm") ? DM_ID : g_ascii_strtoull (f[1], NULL, 10);
 	status = g_hash_table_lookup (guilds, &status_id);
 	if (!strcmp (f[0], "error"))
 	{
@@ -365,11 +498,26 @@ event (char **f, guint n)
 			PrintTextf (status, _("Loaded %s Discord servers. Expand a server to choose a channel."), f[1]);
 	}
 	else if (id && !strcmp (f[0], "guild") && n == 3)
-		guild_tab (id, f[2]);
+	{
+		parent = guild_tab (id, f[2]);
+		if (id == DM_ID && status)
+			chan_discord_position (status->res->tab, parent->res->tab, 0);
+	}
+	else if (!strcmp (f[0], "dmactivity"))
+	{
+		sess = g_hash_table_lookup (channels, &id);
+		if (sess && sess->server->discord_guild == DM_ID)
+		{
+			parent = sess->server->server_session;
+			chan_discord_position (parent->res->tab, sess->res->tab, 0);
+			fe_set_tab_color (sess, FE_COLOR_NEW_MSG);
+		}
+	}
 	else if (!strcmp (f[0], "order") && status)
 	{
 		guint i;
-		int position = 0;
+		guint64 dm_id = DM_ID;
+		int position = g_hash_table_contains (guilds, &dm_id) ? 1 : 0;
 		for (i = 1; i < n; i++)
 		{
 			id = g_ascii_strtoull (f[i], NULL, 10);
@@ -377,6 +525,12 @@ event (char **f, guint n)
 			if (sess && sess != status)
 				chan_discord_position (status->res->tab, sess->res->tab, position++);
 		}
+	}
+	else if (!strcmp (f[0], "members") && n >= 5)
+	{
+		sess = g_hash_table_lookup (channels, &id);
+		if (sess)
+			show_members (sess, f, n);
 	}
 	else if (strcmp (f[0], "message") && strcmp (f[0], "notice") && strcmp (f[0], "failed") &&
 	         (parent = g_hash_table_lookup (guilds, &id)))
@@ -396,7 +550,10 @@ event (char **f, guint n)
 			close_tabs (id, TRUE);
 			if (!parent->discord_loaded)
 			{
-				PrintTextf (parent, _("%s — %s visible channels"), parent->server->servername, f[2]);
+				if (id == DM_ID)
+					PrintTextf (parent, _("%s private conversations. Select one to load its history."), f[2]);
+				else
+					PrintTextf (parent, _("%s — %s visible channels"), parent->server->servername, f[2]);
 				parent->discord_loaded = TRUE;
 			}
 		}

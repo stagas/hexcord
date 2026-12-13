@@ -145,13 +145,26 @@ irc_user_name = fixture
         time.sleep(.55)
         xdo('search','--onlyvisible','--name','HexCord$', 'windowfocus')
         # No WM. Fixed GTK2 defaults in the isolated display. Four IRC
-        # rows, Discord, Maple Club, then two independent category headers.
+        # rows, Discord, Direct Messages, Maple Club, then two independent category headers.
+        click(26, 161)
+        click(110, 184)
+        wait_until(lambda: 'Weekend plans' in title() and 'Direct Messages' in title())
+        wait_until(lambda: log.exists() and 'open\t42' in log.read_text())
+        click(110, 207)
+        wait_until(lambda: 'Mary' in title() and 'Direct Messages' in title())
+        xdo('type', 'Private hello')
+        xdo('key', 'Return')
+        wait_until(lambda: 'send\t41\tPrivate hello' in log.read_text())
+        time.sleep(.2)
+        click(110, 207)
+        wait_until(lambda: 'Weekend plans' in title())
+        click(26, 161)
         # READY lists Elm first. Discordo puts the standalone Maple
         # ahead of Elm, which belongs to a singleton folder.
-        click(28, 161)
-        click(100, 184)
-        click(100, 253)
-        click(110, 207)
+        click(28, 184)
+        click(100, 207)
+        click(100, 276)
+        click(110, 230)
         wait_until(lambda: 'Maple Club' in title() and '#general' in title())
         xdo('type','Hello from HexCord')
         xdo('key','Return')
@@ -162,7 +175,7 @@ irc_user_name = fixture
         # Collapse All is local to Discord. Reopen just the root, where
         # the two servers must now be adjacent; reopening Maple shows
         # only its two categories. The four IRC rows stay expanded.
-        click(26, 299)
+        click(26, 322)
         xdo('mousemove', 78, 138, 'click', '3')
         time.sleep(.2)
         if os.getenv('HEXC_DEMO'):
@@ -171,14 +184,14 @@ irc_user_name = fixture
         xdo('key', 'Home', 'Return')
         time.sleep(.25)
         click(10, 138)
-        click(100, 184)
+        click(100, 207)
         wait_until(lambda: 'Elm Club' in title() and '#general' not in title())
-        click(26, 161)
+        click(26, 184)
+        click(100, 230)
+        click(110, 253)
+        wait_until(lambda: '#events' in title())
         click(100, 207)
         click(110, 230)
-        wait_until(lambda: '#events' in title())
-        click(100, 184)
-        click(110, 207)
         wait_until(lambda: '#general' in title() and 'Maple Club' in title())
         # Headers don't consume keyboard shortcuts.
         xdo('key','ctrl+Page_Down')
@@ -195,26 +208,34 @@ irc_user_name = fixture
         # Switch to IRC and close all three levels. Alt+9 must expand
         # them again without opening a second copy of the moved channel.
         click(85, 69)
-        click(100, 184)
-        click(26, 161)
+        click(100, 207)
+        click(26, 184)
         click(10, 138)
-        xdo('key', 'alt+9')
+        xdo('key', 'alt+9', 'ctrl+Page_Down', 'ctrl+Page_Down', 'ctrl+Page_Down')
         wait_until(lambda: '#meetups' in title())
         assert log.read_text().count('open\t24\n') == 1
-        click(26, 276)
-        click(110, 299)
+        click(26, 299)
+        click(110, 322)
         # Opening Elm triggers a settings change and a channel rename.
         # The selected chat follows its server to the top without reloading.
         wait_until(lambda: 'Elm Club' in title() and '#townhall' in title())
-        click(110, 161)
-        wait_until(lambda: 'Elm Club' in title() and '#' not in title())
         click(110, 184)
+        wait_until(lambda: 'Elm Club' in title() and '#' not in title())
+        click(110, 207)
         wait_until(lambda: 'Elm Club' in title() and '#townhall' in title())
         assert log.read_text().count('open\t23\n') == 1
-        click(110, 253)
+        click(110, 276)
         wait_until(lambda: 'Maple Club' in title() and '#general' in title())
+        # A live group DM while browsing a server moves that chat to the top.
+        click(26, 161)
+        click(110, 184)
+        wait_until(lambda: 'Weekend plans' in title())
+        assert log.read_text().count('open\t42\n') == 1
+        if os.getenv('HEXC_DEMO'):
+            image = Path(os.environ['HEXC_DEMO']).with_name('dm-list.png')
+            subprocess.run(['import','-window','root',str(image)],check=True)
         for s in servers:
-            assert all('Hello from HexCord' not in line for line in s.received)
+            assert all('Hello from HexCord' not in line and 'Private hello' not in line for line in s.received)
         open_login()
         xdo('key','alt+d')
         time.sleep(.4)
@@ -257,7 +278,7 @@ irc_user_name = fixture
             p = subprocess.Popen([binary, '-n'], env=env, cwd=root)
             time.sleep(1.3)
             xdo('search','--onlyvisible','--name','^Discord — HexCord$', 'windowfocus')
-            xdo("key", "ctrl+Page_Down")
+            xdo("key", "alt+6")
             wait_until(lambda: 'Maple Club' in title())
             open_login()
             xdo('key', 'alt+f')
