@@ -4586,6 +4586,12 @@ handle_say (session *sess, char *text, int check_spch)
 	int newcmdlen;
 	message_tags_data no_tags = MESSAGE_TAGS_DATA_INIT;
 
+	if (sess->server->discord_send)
+	{
+		sess->server->discord_send (sess, text);
+		return;
+	}
+
 	if (strcmp (sess->channel, "(lastlog)") == 0)
 	{
 		lastlog (sess->lastlog_sess, text, sess->lastlog_flags);
@@ -4768,6 +4774,15 @@ handle_command (session *sess, char *cmd, int check_spch)
 	char *tbuf;
 	int len;
 	int ret = TRUE;
+
+	/* Never let an IRC command rebind a Discord tab to an IRC socket. */
+	if (sess->server->discord_guild && g_ascii_strcasecmp (cmd, "close") &&
+	    g_ascii_strcasecmp (cmd, "clear") &&
+	    g_ascii_strncasecmp (cmd, "newserver ", 10))
+	{
+		PrintText (sess, _("Use an IRC tab for IRC commands. Type // to send a literal slash."));
+		return TRUE;
+	}
 
 	if (command_level > 99)
 	{

@@ -1,8 +1,15 @@
-project('hexchat', 'c',
+project('hexcord', 'c',
   version: '2.16.2',
-  meson_version: '>= 0.47.0',
+  meson_version: '>= 0.60.0',
   default_options: [
     'c_std=gnu89',
+    'dbus=disabled',
+    'with-python=false',
+    'with-lua=false',
+    'with-perl=false',
+    'with-sysinfo=false',
+    'with-upd=false',
+    'install-appdata=false',
     'buildtype=debugoptimized',
     'warning_level=1',
   ]
@@ -13,7 +20,7 @@ gnome = import('gnome')
 cc = meson.get_compiler('c')
 
 
-libgio_dep = dependency('gio-2.0', version: '>= 2.36.0')
+libgio_dep = dependency('gio-2.0', version: '>= 2.44.0')
 libgmodule_dep = dependency('gmodule-2.0')
 
 libcanberra_dep = dependency('libcanberra', version: '>= 0.22',
@@ -31,10 +38,10 @@ endif
 config_h = configuration_data()
 config_h.set_quoted('PACKAGE_VERSION', meson.project_version())
 config_h.set_quoted('PACKAGE_NAME', meson.project_name())
-config_h.set_quoted('GETTEXT_PACKAGE', 'hexchat')
+config_h.set_quoted('GETTEXT_PACKAGE', 'hexcord')
 config_h.set_quoted('LOCALEDIR', join_paths(get_option('prefix'),
                                  get_option('datadir'), 'locale'))
-config_h.set_quoted('G_LOG_DOMAIN', 'hexchat')
+config_h.set_quoted('G_LOG_DOMAIN', 'hexcord')
 config_h.set10('ENABLE_NLS', true)
 
 # Optional features
@@ -47,15 +54,15 @@ config_h.set('G_DISABLE_SINGLE_INCLUDES', true)
 config_h.set('GTK_DISABLE_DEPRECATED', true)
 config_h.set('GTK_DISABLE_SINGLE_INCLUDES', true)
 config_h.set('GDK_PIXBUF_DISABLE_SINGLE_INCLUDES', true)
-config_h.set('GLIB_VERSION_MAX_ALLOWED', 'GLIB_VERSION_2_36')
-config_h.set('GLIB_VERSION_MIN_REQUIRED', 'GLIB_VERSION_2_36')
+config_h.set('GLIB_VERSION_MAX_ALLOWED', 'GLIB_VERSION_2_44')
+config_h.set('GLIB_VERSION_MIN_REQUIRED', 'GLIB_VERSION_2_44')
 
 # Detected features
 config_h.set('HAVE_MEMRCHR', cc.has_function('memrchr'))
 config_h.set('HAVE_STRINGS_H', cc.has_header('strings.h'))
 
 config_h.set_quoted('HEXCHATLIBDIR',
-  join_paths(get_option('prefix'), get_option('libdir'), 'hexchat/plugins')
+  join_paths(get_option('prefix'), get_option('libdir'), 'hexcord/plugins')
 )
 
 if libssl_dep.found()

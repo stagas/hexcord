@@ -49,6 +49,7 @@ extern GList *sess_list_by_lastact[];
 
 session * find_channel (server *serv, char *chan);
 session * find_dialog (server *serv, char *nick);
+session * new_discord_session (server *serv, char *name, int type, int focus);
 session * new_ircwindow (server *serv, char *name, int type, int focus);
 void hexchat_reinit_timers (void);
 void lastact_update (session * sess);

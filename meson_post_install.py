@@ -3,6 +3,7 @@
 import os
 import sys
 import subprocess
+from shutil import which
 
 prefix = os.environ.get('MESON_INSTALL_PREFIX', '/usr/local')
 datadir = os.path.join(prefix, 'share')
@@ -10,13 +11,15 @@ with_thememan = sys.argv[1] == 'true'
 
 # Packaging tools define DESTDIR and this isn't needed for them
 if 'DESTDIR' not in os.environ:
-    print('Updating icon cache...')
-    subprocess.call(['gtk-update-icon-cache', '-qtf',
-                     os.path.join(datadir, 'icons', 'hicolor')])
+    icons = os.path.join(datadir, 'icons', 'hicolor')
+    if which('gtk-update-icon-cache') and os.path.isfile(os.path.join(icons, 'index.theme')):
+        print('Updating icon cache...')
+        subprocess.call(['gtk-update-icon-cache', '-qf', icons])
 
-    print('Updating desktop database...')
-    subprocess.call(['update-desktop-database', '-q',
-                     os.path.join(datadir, 'applications')])
+    if which('update-desktop-database'):
+        print('Updating desktop database...')
+        subprocess.call(['update-desktop-database', '-q',
+                         os.path.join(datadir, 'applications')])
 
     if with_thememan:
         print('Updating mime database...')

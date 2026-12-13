@@ -1,19 +1,19 @@
 [Desktop Entry]
-Name=HexChat
-GenericName=IRC Client
-Comment=Chat with other people online
-Keywords=IM;Chat;
-Exec=@exec_command@
-Icon=io.github.Hexchat
+Name=HexCord
+GenericName=IRC and Discord Client
+Comment=Chat on IRC and Discord
+Keywords=IM;Chat;Discord;IRC;
+Exec=@hexcord_path@ @exec_args@
+Icon=io.github.HexCord
 Terminal=false
 Type=Application
 Categories=GTK;Network;IRCClient;
 StartupNotify=true
-StartupWMClass=Hexchat
+StartupWMClass=Hexcord
 X-GNOME-UsesNotifications=true
 MimeType=x-scheme-handler/irc;x-scheme-handler/ircs;
 Actions=SafeMode;
 
 [Desktop Action SafeMode]
 Name=Open Safe Mode
-Exec=hexchat --no-auto --no-plugins
+Exec=@hexcord_path@ --no-auto --no-plugins

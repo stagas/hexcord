@@ -21,10 +21,12 @@ if get_option('gtk-frontend')
   endif
 
   desktop_conf = configuration_data()
+  # GNOME's login PATH may omit the user's installation directory.
+  desktop_conf.set_quoted('hexcord_path', join_paths(get_option('prefix'), get_option('bindir'), 'hexcord'))
   if dbus_glib_dep.found()
-    desktop_conf.set('exec_command', 'hexchat --existing %U')
+    desktop_conf.set('exec_args', '--existing %U')
   else
-    desktop_conf.set('exec_command', 'hexchat %U')
+    desktop_conf.set('exec_args', '%U')
   endif
 
   desktop_file = configure_file(
@@ -35,7 +37,7 @@ if get_option('gtk-frontend')
 
   hexchat_desktop = i18n.merge_file(
     input: desktop_file,
-    output: 'io.github.Hexchat.desktop',
+    output: 'io.github.HexCord.desktop',
     po_dir: '../../po',
     type: 'desktop',
     install: true,
@@ -43,7 +45,7 @@ if get_option('gtk-frontend')
   )
 
   if desktop_utils.found()
-    test('Validate io.github.Hexchat.desktop', desktop_utils,
+    test('Validate io.github.HexCord.desktop', desktop_utils,
       args: [hexchat_desktop]
     )
   endif

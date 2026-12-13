@@ -108,6 +108,7 @@ struct hexchatprefs
 	unsigned int hex_dcc_remove;
 	unsigned int hex_dcc_save_nick;
 	unsigned int hex_dcc_send_fillspaces;
+	unsigned int hex_discord_auto;
 	unsigned int hex_gui_autoopen_chat;
 	unsigned int hex_gui_autoopen_dialog;
 	unsigned int hex_gui_autoopen_recv;
@@ -377,6 +378,9 @@ typedef struct session
 	guint8 text_strip;
 
 	struct server *server;
+	guint64 discord_channel;
+	gboolean discord_loaded;
+	gboolean discord_seen;
 	tree *usertree;					/* alphabetical tree */
 	struct User *me;					/* points to myself in the usertree */
 	char channel[CHANLEN];
@@ -437,6 +441,9 @@ typedef struct session
 
 typedef struct server
 {
+	/* A Discord guild owns ordinary GTK tabs but never an IRC socket. */
+	guint64 discord_guild;
+	void (*discord_send) (session *, const char *);
 	/*  server control operations (in server*.c) */
 	void (*connect)(struct server *, char *hostname, int port, int no_login);
 	void (*disconnect)(struct session *, int sendquit, int err);

@@ -356,7 +356,7 @@ servlist_connect (session *sess, ircnet *net, gboolean join)
 	char *port;
 	server *serv;
 
-	if (!sess)
+	if (!sess || sess->server->discord_guild)
 		sess = new_ircwindow (NULL, NULL, SESS_SERVER, TRUE);
 
 	serv = sess->server;

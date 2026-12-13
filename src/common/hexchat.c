@@ -511,6 +511,17 @@ session_new (server *serv, char *from, int type, int focus)
 }
 
 session *
+new_discord_session (server *serv, char *name, int type, int focus)
+{
+	session *sess = session_new (serv, name, type, focus);
+	if (type == SESS_SERVER)
+		serv->server_session = serv->front_session = sess;
+	sess->text_logging = sess->text_scrollback = SET_OFF;
+	irc_init (sess);
+	return sess;
+}
+
+session *
 new_ircwindow (server *serv, char *name, int type, int focus)
 {
 	session *sess;
@@ -751,7 +762,7 @@ static char defaultconf_commands[] =
 	"NAME SPING\n"			"CMD ping\n\n"\
 	"NAME SQUERY\n"		"CMD quote SQUERY %2 :&3\n\n"\
 	"NAME SSLSERVER\n"	"CMD server -ssl &2\n\n"\
-	"NAME SV\n"				"CMD echo HexChat %v %m\n\n"\
+	"NAME SV\n"				"CMD echo HexCord %v %m\n\n"\
 	"NAME UMODE\n"			"CMD mode %n &2\n\n"\
 	"NAME UPTIME\n"		"CMD quote STATS u\n\n"\
 	"NAME VER\n"			"CMD ctcp %2 VERSION\n\n"\
@@ -1070,6 +1081,16 @@ main (int argc, char *argv[])
 #if ! GLIB_CHECK_VERSION (2, 36, 0)
 	g_type_init ();
 #endif
+
+	/* Informational options should not create a profile or copy logs. */
+	if (argc == 2 && (!strcmp (argv[1], "-v") || !strcmp (argv[1], "--version") ||
+		!strcmp (argv[1], "-u") || !strcmp (argv[1], "--configdir") ||
+		!strcmp (argv[1], "-p") || !strcmp (argv[1], "--plugindir") ||
+		!strcmp (argv[1], "-?") || g_str_has_prefix (argv[1], "--help")))
+		return fe_args (argc, argv);
+
+	if (!import_hexchat_profile ())
+		return 1;
 
 	if (check_config_dir () == 0)
 	{

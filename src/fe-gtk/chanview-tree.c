@@ -23,6 +23,7 @@ typedef struct
 {
 	GtkTreeView *tree;
 	GtkWidget *scrollw;	/* scrolledWindow */
+	int irc_indent;
 } treeview;
 
 #include <gdk/gdk.h>
@@ -48,6 +49,8 @@ cv_tree_sel_cb (GtkTreeSelection *sel, chanview *cv)
 	{
 		gtk_tree_model_get (model, &iter, COL_CHAN, &ch, -1);
 
+		if (!ch)
+			return;
 		cv->focused = ch;
 		cv->cb_focus (cv, ch, ch->tag, ch->userdata);
 	}
@@ -66,7 +69,15 @@ cv_tree_click_cb (GtkTreeView *tree, GdkEventButton *event, chanview *cv)
 		if (gtk_tree_model_get_iter (GTK_TREE_MODEL (cv->store), &iter, path))
 		{
 			gtk_tree_model_get (GTK_TREE_MODEL (cv->store), &iter, COL_CHAN, &ch, -1);
-			ret = cv->cb_contextmenu (cv, ch, ch->tag, ch->userdata, event);
+			if (ch)
+				ret = cv->cb_contextmenu (cv, ch, ch->tag, ch->userdata, event);
+			else
+			{
+				/* Categories toggle without opening a session or moving focus. */
+				if (event->button == 1 && event->type == GDK_BUTTON_PRESS)
+					cv_tree_activated_cb (tree, path, NULL, NULL);
+				ret = TRUE;
+			}
 		}
 		gtk_tree_path_free (path);
 	}
@@ -87,6 +98,21 @@ cv_tree_scroll_event_cb (GtkWidget *widget, GdkEventScroll *event, gpointer user
 	}
 
 	return FALSE;
+}
+
+static gboolean
+cv_tree_tooltip (GtkWidget *widget, gint x, gint y, gboolean keyboard, GtkTooltip *tip, gpointer data)
+{
+	GtkTreeModel *model;
+	GtkTreeIter iter;
+	char *name;
+
+	if (!gtk_tree_view_get_tooltip_context (GTK_TREE_VIEW (widget), &x, &y, keyboard, &model, NULL, &iter))
+		return FALSE;
+	gtk_tree_model_get (model, &iter, COL_NAME, &name, -1);
+	gtk_tooltip_set_text (tip, name);
+	g_free (name);
+	return TRUE;
 }
 
 static void
@@ -116,6 +142,8 @@ cv_tree_init (chanview *cv)
 
 	view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (cv->store));
 	gtk_widget_set_name (view, "hexchat-tree");
+	gtk_widget_set_has_tooltip (view, TRUE);
+	g_signal_connect (view, "query-tooltip", G_CALLBACK (cv_tree_tooltip), NULL);
 	if (cv->style)
 		gtk_widget_set_style (view, cv->style);
 	/*gtk_widget_modify_base (view, GTK_STATE_NORMAL, &colors[COL_BG]);*/
@@ -151,6 +179,7 @@ cv_tree_init (chanview *cv)
 
 	/* main column */
 	renderer = gtk_cell_renderer_text_new ();
+	g_object_set (renderer, "ellipsize", PANGO_ELLIPSIZE_END, NULL);
 	if (prefs.hex_gui_compact)
 		g_object_set (G_OBJECT (renderer), "ypad", 0, NULL);
 	gtk_cell_renderer_text_set_fixed_height_from_font (GTK_CELL_RENDERER_TEXT (renderer), 1);
@@ -182,13 +211,22 @@ cv_tree_init (chanview *cv)
 
 	((treeview *)cv)->tree = GTK_TREE_VIEW (view);
 	((treeview *)cv)->scrollw = win;
+	((treeview *)cv)->irc_indent = gtk_tree_view_get_level_indentation (GTK_TREE_VIEW (view));
 	gtk_widget_show (view);
 }
 
 static void
 cv_tree_postinit (chanview *cv)
 {
-	gtk_tree_view_expand_all (((treeview *)cv)->tree);
+	/* Restoring the tree from tabs should not open every Discord channel. */
+	GtkTreePath *path = gtk_tree_path_new_first ();
+	int count = gtk_tree_model_iter_n_children (GTK_TREE_MODEL (cv->store), NULL);
+	while (count-- > 0)
+	{
+		gtk_tree_view_expand_row (((treeview *)cv)->tree, path, FALSE);
+		gtk_tree_path_next (path);
+	}
+	gtk_tree_path_free (path);
 }
 
 static void *
@@ -196,7 +234,14 @@ cv_tree_add (chanview *cv, chan *ch, char *name, GtkTreeIter *parent)
 {
 	GtkTreePath *path;
 
-	if (parent)
+	if (ch->discord && gtk_tree_store_iter_depth (cv->store, &ch->iter) == 0)
+		gtk_tree_view_set_level_indentation (((treeview *)cv)->tree, 0);
+
+	/* Reveal the first guild beneath Discord without expanding every
+	 * server or reopening branches the user collapsed. */
+	if (parent && (!ch->discord ||
+	    (gtk_tree_store_iter_depth (cv->store, parent) == 0 &&
+	     gtk_tree_model_iter_n_children (GTK_TREE_MODEL (cv->store), parent) == 1)))
 	{
 		/* expand the parent node */
 		path = gtk_tree_model_get_path (GTK_TREE_MODEL (cv->store), parent);
@@ -226,20 +271,12 @@ cv_tree_focus (chan *ch)
 	GdkRectangle vis_rect;
 	gint dest_y;
 
-	/* expand the parent node */
+	/* Keyboard navigation may need to reveal more than one ancestor. */
 	if (gtk_tree_model_iter_parent (model, &parent, &ch->iter))
 	{
 		path = gtk_tree_model_get_path (model, &parent);
-		if (path)
-		{
-			/*if (!gtk_tree_view_row_expanded (tree, path))
-			{
-				gtk_tree_path_free (path);
-				return;
-			}*/
-			gtk_tree_view_expand_row (tree, path, FALSE);
-			gtk_tree_path_free (path);
-		}
+		gtk_tree_view_expand_to_path (tree, path);
+		gtk_tree_path_free (path);
 	}
 
 	path = gtk_tree_model_get_path (model, &ch->iter);
@@ -292,8 +329,45 @@ cv_tree_move_focus (chanview *cv, gboolean relative, int num)
 }
 
 static void
+cv_tree_collapse_branch (GtkTreeView *tree, GtkTreeModel *model, GtkTreeIter *row)
+{
+	GtkTreeIter child;
+	GtkTreePath *path = gtk_tree_model_get_path (model, row);
+
+	if (gtk_tree_view_row_expanded (tree, path))
+	{
+		/* Fold descendants first so reopening a server starts at its
+		 * category list, leaving other networks exactly as they were. */
+		if (gtk_tree_model_iter_children (model, &child, row))
+		{
+			do
+			{
+				if (gtk_tree_model_iter_has_child (model, &child))
+					cv_tree_collapse_branch (tree, model, &child);
+			}
+			while (gtk_tree_model_iter_next (model, &child));
+		}
+		gtk_tree_view_collapse_row (tree, path);
+	}
+	gtk_tree_path_free (path);
+}
+
+void
+chan_collapse_all (chan *ch)
+{
+	if (ch->cv->func_focus == cv_tree_focus)
+		cv_tree_collapse_branch (((treeview *)ch->cv)->tree,
+		                         GTK_TREE_MODEL (ch->cv->store), &ch->iter);
+}
+
+static void
 cv_tree_remove (chan *ch)
 {
+	if (ch->discord && gtk_tree_store_iter_depth (ch->cv->store, &ch->iter) == 0)
+	{
+		treeview *view = (treeview *)ch->cv;
+		gtk_tree_view_set_level_indentation (view->tree, view->irc_indent);
+	}
 }
 
 static void
@@ -367,30 +441,33 @@ static chan *
 cv_tree_get_parent (chan *ch)
 {
 	chan *parent_ch = NULL;
-	GtkTreeIter parent;
+	GtkTreeIter parent, row = ch->iter;
+	GtkTreeModel *model = GTK_TREE_MODEL (ch->cv->store);
 
-	if (gtk_tree_model_iter_parent (GTK_TREE_MODEL (ch->cv->store), &parent, &ch->iter))
+	while (gtk_tree_model_iter_parent (model, &parent, &row))
 	{
-		gtk_tree_model_get (GTK_TREE_MODEL (ch->cv->store), &parent, COL_CHAN, &parent_ch, -1);
+		gtk_tree_model_get (model, &parent, COL_CHAN, &parent_ch, -1);
+		if (parent_ch)
+			return parent_ch;
+		row = parent;
 	}
-
-	return parent_ch;
+	return NULL;
 }
 
 static gboolean
 cv_tree_is_collapsed (chan *ch)
 {
-	chan *parent = cv_tree_get_parent (ch);
-	GtkTreePath *path = NULL;
-	gboolean ret;
-
-	if (parent == NULL)
-		return FALSE;
-
-	path = gtk_tree_model_get_path (GTK_TREE_MODEL (parent->cv->store),
-											  &parent->iter);
-	ret = !gtk_tree_view_row_expanded (((treeview *)parent->cv)->tree, path);
+	GtkTreeView *tree = ((treeview *)ch->cv)->tree;
+	GtkTreePath *path = gtk_tree_model_get_path (GTK_TREE_MODEL (ch->cv->store), &ch->iter);
+	gboolean collapsed = FALSE;
+	while (gtk_tree_path_up (path) && gtk_tree_path_get_depth (path))
+	{
+		if (!gtk_tree_view_row_expanded (tree, path))
+		{
+			collapsed = TRUE;
+			break;
+		}
+	}
 	gtk_tree_path_free (path);
-	
-	return ret;
+	return collapsed;
 }

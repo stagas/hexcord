@@ -345,7 +345,7 @@ chanopt_save (session *sess)
 	chanopt_in_memory *co;
 	char *network;
 
-	if (sess->session_name[0] == 0)
+	if (sess->server->discord_guild || sess->session_name[0] == 0)
 		return;
 
 	network = server_get_network (sess->server, FALSE);

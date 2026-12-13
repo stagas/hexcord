@@ -44,6 +44,7 @@
 #include "palette.h"
 #include "maingui.h"
 #include "menu.h"
+#include "discord.h"
 #include "fkeys.h"
 #include "userlistgui.h"
 #include "chanview.h"
@@ -387,6 +388,15 @@ fe_set_title (session *sess)
 		return;
 
 	type = sess->type;
+
+	if (sess->server->discord_guild)
+	{
+		g_snprintf (tbuf, sizeof (tbuf), "%s%s%s — HexCord",
+		            sess->type == SESS_CHANNEL ? sess->channel : "",
+		            sess->type == SESS_CHANNEL ? " / " : "", sess->server->servername);
+		gtk_window_set_title (GTK_WINDOW (sess->gui->window), tbuf);
+		return;
+	}
 
 	if (sess->server->connected == FALSE && sess->type != SESS_DIALOG)
 		goto def;
@@ -777,7 +787,7 @@ mg_decide_userlist (session *sess, gboolean switch_to_current)
 	if (sess->gui == mg_gui && switch_to_current)
 		sess = current_tab;
 
-	if (prefs.hex_gui_ulist_hide)
+	if (prefs.hex_gui_ulist_hide || (sess->server->discord_guild && !mg_is_userlist_and_tree_combined ()))
 	{
 		mg_userlist_showhide (sess, FALSE);
 		return;
@@ -868,6 +878,13 @@ mg_populate (session *sess)
 		gtk_editable_set_editable (GTK_EDITABLE (gui->topic_entry), TRUE);
 		if (prefs.hex_gui_topicbar)
 			gtk_widget_show (gui->topic_bar);
+	}
+
+	if (sess->server->discord_guild)
+	{
+		gtk_widget_hide (gui->topicbutton_box);
+		gtk_editable_set_editable (GTK_EDITABLE (gui->topic_entry), FALSE);
+		discord_focus (sess);
 	}
 
 	/* move to THE irc tab */
@@ -1041,6 +1058,11 @@ mg_tab_close_cb (GtkWidget *dialog, gint arg1, session *sess)
 	gtk_widget_destroy (dialog);
 	if (arg1 == GTK_RESPONSE_OK && is_session (sess))
 	{
+		if (sess->server->discord_guild && !discord_parent (sess))
+		{
+			discord_disconnect ();
+			return;
+		}
 		/* force it NOT to send individual PARTs */
 		sess->server->sent_quit = TRUE;
 
@@ -1079,7 +1101,15 @@ mg_tab_close (session *sess)
 			if (s->server == sess->server && (s->type == SESS_CHANNEL || s->type == SESS_DIALOG))
 				i++;
 		}
-		dialog = gtk_message_dialog_new (GTK_WINDOW (parent_window), 0,
+		if (sess->server->discord_guild && !discord_parent (sess))
+		{
+			dialog = gtk_message_dialog_new (GTK_WINDOW (parent_window), 0,
+						GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+						_("Disconnect from Discord and close all Discord servers and channels?"));
+			gtk_window_set_title (GTK_WINDOW (dialog), _("Disconnect from Discord"));
+		}
+		else
+			dialog = gtk_message_dialog_new (GTK_WINDOW (parent_window), 0,
 						GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
 						_("This server still has %d channels or dialogs associated with it. "
 						  "Close them all?"), i);
@@ -1182,7 +1212,7 @@ mg_open_quit_dialog (gboolean minimize_button)
 
 	dialog = gtk_dialog_new ();
 	gtk_container_set_border_width (GTK_CONTAINER (dialog), 6);
-	gtk_window_set_title (GTK_WINDOW (dialog), _("Quit HexChat?"));
+	gtk_window_set_title (GTK_WINDOW (dialog), _("Quit HexCord?"));
 	gtk_window_set_transient_for (GTK_WINDOW (dialog), GTK_WINDOW (parent_window));
 	gtk_window_set_resizable (GTK_WINDOW (dialog), FALSE);
 
@@ -1375,6 +1405,13 @@ mg_detach_tab_cb (GtkWidget *item, chan *ch)
 }
 
 static void
+mg_collapse_all_cb (GtkWidget *item, session *sess)
+{
+	if (is_session (sess) && sess->res->tab)
+		chan_collapse_all (sess->res->tab);
+}
+
+static void
 mg_destroy_tab_cb (GtkWidget *item, chan *ch)
 {
 	/* treat it just like the X button press */
@@ -1563,7 +1600,7 @@ mg_create_tabmenu (session *sess, GdkEventButton *event, chan *ch)
 
 	menu = gtk_menu_new ();
 
-	if (sess)
+	if (sess && !sess->server->discord_guild)
 	{
 		char *name = g_markup_escape_text (sess->channel[0] ? sess->channel : _("<none>"), -1);
 		g_snprintf (buf, sizeof (buf), "<span foreground=\"#3344cc\"><b>%s</b></span>", name);
@@ -1592,8 +1629,15 @@ mg_create_tabmenu (session *sess, GdkEventButton *event, chan *ch)
 			menu_addconnectmenu (sess->server, menu);
 	}
 
-	mg_create_icon_item (_("_Detach"), GTK_STOCK_REDO, menu,
+	if (!sess || !sess->server->discord_guild)
+		mg_create_icon_item (_("_Detach"), GTK_STOCK_REDO, menu,
 								mg_detach_tab_cb, ch);
+	else if (prefs.hex_gui_tab_layout == 2 && !discord_parent (sess))
+	{
+		mg_create_icon_item (_("Collapse _All"), GTK_STOCK_REMOVE, menu,
+		                     mg_collapse_all_cb, sess);
+		menu_quick_item (0, 0, menu, XCMENU_SHADED, 0, 0);
+	}
 	mg_create_icon_item (_("_Close"), GTK_STOCK_CLOSE, menu,
 								mg_destroy_tab_cb, ch);
 	if (sess && tabmenu_list)
@@ -1869,6 +1913,8 @@ mg_link_irctab (session *sess, int focus)
 void
 mg_detach (session *sess, int mode)
 {
+	if (sess->server->discord_guild)
+		return;
 	switch (mode)
 	{
 	/* detach only */
@@ -3130,10 +3176,10 @@ mg_create_topwindow (session *sess)
 	GtkWidget *table;
 
 	if (sess->type == SESS_DIALOG)
-		win = gtkutil_window_new ("HexChat", NULL,
+		win = gtkutil_window_new ("HexCord", NULL,
 										  prefs.hex_gui_dialog_width, prefs.hex_gui_dialog_height, 0);
 	else
-		win = gtkutil_window_new ("HexChat", NULL,
+		win = gtkutil_window_new ("HexCord", NULL,
 										  prefs.hex_gui_win_width,
 										  prefs.hex_gui_win_height, 0);
 	sess->gui->window = win;
@@ -3253,7 +3299,7 @@ mg_create_tabwindow (session *sess)
 	GdkWindow *parent_win;
 #endif
 
-	win = gtkutil_window_new ("HexChat", NULL, prefs.hex_gui_win_width,
+	win = gtkutil_window_new ("HexCord", NULL, prefs.hex_gui_win_width,
 									  prefs.hex_gui_win_height, 0);
 	sess->gui->window = win;
 	gtk_window_move (GTK_WINDOW (win), prefs.hex_gui_win_left,
@@ -3388,19 +3434,7 @@ fe_clear_channel (session *sess)
 	if (sess->gui->is_tab)
 	{
 		if (sess->waitchannel[0])
-		{
-			if (prefs.hex_gui_tab_trunc > 2 && g_utf8_strlen (sess->waitchannel, -1) > prefs.hex_gui_tab_trunc)
-			{
-				/* truncate long channel names */
-				tbuf[0] = '(';
-				strcpy (tbuf + 1, sess->waitchannel);
-				g_utf8_offset_to_pointer(tbuf, prefs.hex_gui_tab_trunc)[0] = 0;
-				strcat (tbuf, "..)");
-			} else
-			{
-				sprintf (tbuf, "(%s)", sess->waitchannel);
-			}
-		}
+			g_snprintf (tbuf, sizeof tbuf, "(%s)", sess->waitchannel);
 		else
 			strcpy (tbuf, _("<none>"));
 		chan_rename (sess->res->tab, tbuf, prefs.hex_gui_tab_trunc);
@@ -3571,8 +3605,9 @@ mg_changui_new (session *sess, restore_gui *res, int tab, int focus)
 
 	mg_add_chan (sess);
 
-	if (first_run || (prefs.hex_gui_tab_newtofront == FOCUS_NEW_ONLY_ASKED && focus)
-			|| prefs.hex_gui_tab_newtofront == FOCUS_NEW_ALL )
+	if (first_run || (sess->server->discord_guild ? focus :
+	    ((prefs.hex_gui_tab_newtofront == FOCUS_NEW_ONLY_ASKED && focus) ||
+	     prefs.hex_gui_tab_newtofront == FOCUS_NEW_ALL)))
 		chan_focus (res->tab);
 }
 
@@ -3672,6 +3707,8 @@ fe_server_callback (server *serv)
 void
 fe_session_callback (session *sess)
 {
+	if (sess->server->discord_guild)
+		discord_closed (sess);
 	gtk_xtext_buffer_free (sess->res->buffer);
 	g_object_unref (G_OBJECT (sess->res->user_model));
 

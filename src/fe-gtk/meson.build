@@ -5,6 +5,7 @@ hexchat_gtk_sources = [
   'chanview.c',
   'custom-list.c',
   'dccgui.c',
+  'discord.c',
   'editlist.c',
   'fe-gtk.c',
   'fkeys.c',
@@ -44,6 +45,7 @@ hexchat_gtk_cflags = []
 hexchat_gtk_ldflags = []
 
 if host_machine.system() == 'windows'
+  hexchat_gtk_ldflags += '-ladvapi32'
   hexchat_gtk_sources += 'notifications/notification-windows.c'
 
   # TODO: mingw doesn't have these headers or libs
@@ -53,6 +55,7 @@ if host_machine.system() == 'windows'
   #)
 
 else
+  hexchat_gtk_deps += dependency('libsecret-1')
   hexchat_gtk_sources += 'notifications/notification-freedesktop.c'
 endif
 
@@ -80,7 +83,26 @@ if host_machine.system() == 'windows'
   hexchat_gtk_ldflags += '-Wl,-e,mainCRTStartup'
 endif
 
-executable('hexchat',
+go = find_program('go', native: true)
+python = import('python').find_installation()
+helper_name = 'hexcord-discord'
+if host_machine.system() == 'windows'
+  helper_name += '.exe'
+endif
+discord_helper = custom_target('discord-helper',
+  input: files('../../discord/build.py', '../../discord/main.go',
+               '../../discord/client.go', '../../discord/tree.go',
+               '../../discord/go.mod', '../../discord/go.sum'),
+  output: helper_name,
+  command: [python, '@INPUT0@', go, host_machine.system(), host_machine.cpu_family(), '@OUTPUT@'],
+  build_by_default: true,
+  install: true,
+  install_dir: get_option('bindir'),
+  install_mode: 'rwxr-xr-x'
+)
+
+hexcord = executable('hexcord',
+  link_depends: discord_helper,
   sources:  resources + hexchat_gtk_sources,
   dependencies: hexchat_gtk_deps,
   c_args: hexchat_gtk_cflags,
@@ -89,3 +111,17 @@ executable('hexchat',
   install: true,
   gui_app: true,
 )
+
+test('Discord transport', go, args: ['test', '-mod=readonly', './...'],
+     workdir: join_paths(meson.project_source_root(), 'discord'), timeout: 120)
+
+if host_machine.system() == 'linux' and not meson.is_cross_build()
+  xvfb = find_program('xvfb-run', required: false)
+  xdotool = find_program('xdotool', required: false)
+  xauth = find_program('xauth', required: false)
+  if xvfb.found() and xdotool.found() and xauth.found()
+    test('IRC and Discord GTK smoke test', xvfb,
+      args: ['-a', '-s', '-screen 0 1000x660x24', python.full_path(),
+             files('../../tests/smoke.py'), hexcord], timeout: 45)
+  endif
+endif

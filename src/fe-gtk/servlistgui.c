@@ -33,6 +33,7 @@
 #include "fe-gtk.h"
 #include "gtkutil.h"
 #include "menu.h"
+#include "discord.h"
 #include "pixmaps.h"
 #include "fkeys.h"
 
@@ -1304,6 +1305,18 @@ servlist_delete_cb (GtkWidget *win, GdkEventAny *event, gpointer userdata)
 }
 
 static void
+servlist_discord_cb (GtkWidget *button, gpointer userdata)
+{
+	if (discord_dialog (GTK_WINDOW (serverlist_win)))
+	{
+		servlist_savegui ();
+		gtk_widget_destroy (serverlist_win);
+		serverlist_win = NULL;
+		selected_net = NULL;
+	}
+}
+
+static void
 servlist_close_cb (GtkWidget *button, gpointer userdata)
 {
 	servlist_savegui ();
@@ -2208,6 +2221,9 @@ servlist_open_networks (void)
 							G_CALLBACK (servlist_close_cb), 0);
 	gtk_container_add (GTK_CONTAINER (hbuttonbox1), button_close);
 	gtk_widget_set_can_default (button_close, TRUE);
+
+	gtkutil_button (hbuttonbox1, GTK_STOCK_NETWORK, NULL,
+	                servlist_discord_cb, NULL, _("_Discord…"));
 
 	button_connect = gtkutil_button (hbuttonbox1, GTK_STOCK_CONNECT, NULL,
 												servlist_connect_cb, NULL, _("C_onnect"));

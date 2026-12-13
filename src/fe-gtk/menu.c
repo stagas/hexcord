@@ -61,6 +61,7 @@
 #include "urlgrab.h"
 #include "userlistgui.h"
 #include "menu.h"
+#include "discord.h"
 #include "servlistgui.h"
 
 static GSList *submenu_list;
@@ -1137,6 +1138,12 @@ menu_addconnectmenu (server *serv, GtkWidget *menu)
 }
 
 static void
+menu_discord (GtkWidget *wid, gpointer data)
+{
+	discord_dialog (GTK_WINDOW (parent_window));
+}
+
+static void
 menu_open_server_list (GtkWidget *wid, gpointer none)
 {
 	fe_serverlist_open (current_sess);
@@ -1491,7 +1498,7 @@ menu_noplugin_info (void)
 									"%m  =  machine info\n"\
                            "%n  =  your nick\n"\
 									"%t  =  time/date\n"\
-                           "%v  =  HexChat version\n"\
+                           "%v  =  HexCord version\n"\
                            "%2  =  word 2\n"\
                            "%3  =  word 3\n"\
                            "&2  =  word 2 to the end of line\n"\
@@ -1538,7 +1545,7 @@ menu_noplugin_info (void)
                            "%s  =  the URL string\n\n"\
                            "Putting a ! in front of the command\n"\
                            "indicates it should be sent to a\n"\
-                           "shell instead of HexChat")
+                           "shell instead of HexCord")
 
 static void
 menu_usercommands (void)
@@ -1733,7 +1740,8 @@ menu_about (GtkWidget *wid, gpointer sess)
 {
 	GtkAboutDialog *dialog = GTK_ABOUT_DIALOG(gtk_about_dialog_new());
 	char comment[512];
-	char *license = "This program is free software; you can redistribute it and/or modify\n" \
+	char *license = "The separate Discordo-based helper uses GPL version 3.\n" \
+					"The HexChat-based GTK client is free software. You can redistribute it and/or modify\n" \
 					"it under the terms of the GNU General Public License as published by\n" \
 					"the Free Software Foundation; version 2.\n\n" \
 					"This program is distributed in the hope that it will be useful,\n" \
@@ -1743,7 +1751,7 @@ menu_about (GtkWidget *wid, gpointer sess)
 					"You should have received a copy of the GNU General Public License\n" \
 					"along with this program. If not, see <http://www.gnu.org/licenses/>";
 
-	g_snprintf  (comment, sizeof(comment), ""
+	g_snprintf  (comment, sizeof(comment), "IRC and Discord in one window\nBased on HexChat and Discordo\n"
 #ifdef WIN32
 				"Portable Mode: %s\n"
 				"Build Type: x%d\n"
@@ -1758,8 +1766,8 @@ menu_about (GtkWidget *wid, gpointer sess)
 	gtk_about_dialog_set_program_name (dialog, _(DISPLAY_NAME));
 	gtk_about_dialog_set_version (dialog, PACKAGE_VERSION);
 	gtk_about_dialog_set_license (dialog, license); /* gtk3 can use GTK_LICENSE_GPL_2_0 */
-	gtk_about_dialog_set_website (dialog, "http://hexchat.github.io");
-	gtk_about_dialog_set_website_label (dialog, "Website");
+	gtk_about_dialog_set_website (dialog, "https://hexchat.github.io");
+	gtk_about_dialog_set_website_label (dialog, "HexChat project");
 	gtk_about_dialog_set_logo (dialog, pix_hexchat);
 	gtk_about_dialog_set_copyright (dialog, "\302\251 1998-2010 Peter \305\275elezn\303\275\n\302\251 2009-2014 Berke Viktor");
 	gtk_about_dialog_set_comments (dialog, comment);
@@ -1772,9 +1780,9 @@ menu_about (GtkWidget *wid, gpointer sess)
 }
 
 static struct mymenu mymenu[] = {
-	{N_("He_xChat"), 0, 0, M_NEWMENU, MENU_ID_HEXCHAT, 0, 1},
+	{N_("He_xCord"), 0, 0, M_NEWMENU, MENU_ID_HEXCHAT, 0, 1},
 	{N_("Network Li_st"), menu_open_server_list, (char *)&pix_book, M_MENUPIX, 0, 0, 1, GDK_KEY_s},
-	{0, 0, 0, M_SEP, 0, 0, 0},
+	{N_("Disc_ord" ELLIPSIS), menu_discord, GTK_STOCK_CONNECT, M_MENUSTOCK, 0, 0, 1},
 
 	{N_("_New"), 0, GTK_STOCK_NEW, M_MENUSUB, 0, 0, 1},
 		{N_("Server Tab"), menu_newserver_tab, 0, M_MENUITEM, 0, 0, 1, GDK_KEY_t},

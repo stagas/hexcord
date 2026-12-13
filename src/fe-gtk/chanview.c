@@ -28,12 +28,26 @@
 #include "maingui.h"
 #include "gtkutil.h"
 #include "chanview.h"
+#include "discord.h"
 
 /* treeStore columns */
 #define COL_NAME 0		/* (char *) */
 #define COL_CHAN 1		/* (chan *) */
 #define COL_ATTR 2		/* (PangoAttrList *) */
 #define COL_PIXBUF 3		/* (GdkPixbuf *) */
+
+/* Category rows have a Discord ID but no chat, tab or keyboard shortcut. */
+#define COL_CATEGORY 4
+
+/* A single guild snapshot is streamed in display order between begin/end.
+ * Keep IDs, not row pointers, as users may close channels during a refresh. */
+struct discord_order
+{
+	guint64 category;
+	char *name;
+	int position;
+	int child;
+};
 
 struct _chanview
 {
@@ -85,6 +99,8 @@ struct _chan
 	GdkPixbuf *icon;
 	short allow_closure;	/* allow it to be closed when it still has children? */
 	short tag;
+	gboolean discord;
+	struct discord_order *order;
 };
 
 static chan *cv_find_chan_by_number (chanview *cv, int num);
@@ -103,56 +119,18 @@ static int cv_find_number_of_chan (chanview *cv, chan *find_ch);
 
 /* ==== ABSTRACT CHANVIEW ==== */
 
-static char *
-truncate_tab_name (char *name, int max)
+static gboolean
+chanview_pop_cb (GtkTreeModel *model, GtkTreePath *path, GtkTreeIter *iter, gpointer data)
 {
-	char *buf;
-
-	if (max > 2 && g_utf8_strlen (name, -1) > max)
-	{
-		/* truncate long channel names */
-		buf = g_malloc (strlen (name) + 4);
-		g_utf8_strncpy (buf, name, max);
-		strcat (buf, "..");
-		return buf;
-	}
-
-	return name;
-}
-
-/* iterate through a model, into 1 depth of children */
-
-static void
-model_foreach_1 (GtkTreeModel *model, void (*func)(void *, GtkTreeIter *),
-					  void *userdata)
-{
-	GtkTreeIter iter, inner;
-
-	if (gtk_tree_model_get_iter_first (model, &iter))
-	{
-		do
-		{
-			func (userdata, &iter);
-			if (gtk_tree_model_iter_children (model, &inner, &iter))
-			{
-				do
-					func (userdata, &inner);
-				while (gtk_tree_model_iter_next (model, &inner));
-			}
-		}
-		while (gtk_tree_model_iter_next (model, &iter));
-	}
-}
-
-static void
-chanview_pop_cb (chanview *cv, GtkTreeIter *iter)
-{
+	chanview *cv = data;
 	chan *ch;
 	char *name;
 	PangoAttrList *attr;
 
-	gtk_tree_model_get (GTK_TREE_MODEL (cv->store), iter,
-							  COL_NAME, &name, COL_CHAN, &ch, COL_ATTR, &attr, -1);
+	gtk_tree_model_get (model, iter, COL_CHAN, &ch, -1);
+	if (!ch)
+		return FALSE;
+	gtk_tree_model_get (model, iter, COL_NAME, &name, COL_ATTR, &attr, -1);
 	ch->impl = cv->func_add (cv, ch, name, NULL);
 	if (attr)
 	{
@@ -160,12 +138,13 @@ chanview_pop_cb (chanview *cv, GtkTreeIter *iter)
 		pango_attr_list_unref (attr);
 	}
 	g_free (name);
+	return FALSE;
 }
 
 static void
 chanview_populate (chanview *cv)
 {
-	model_foreach_1 (GTK_TREE_MODEL (cv->store), (void *)chanview_pop_cb, cv);
+	gtk_tree_model_foreach (GTK_TREE_MODEL (cv->store), chanview_pop_cb, cv);
 }
 
 void
@@ -224,19 +203,23 @@ chanview_set_impl (chanview *cv, int type)
 		cv->func_focus (cv->focused);
 }
 
-static void
-chanview_free_ch (chanview *cv, GtkTreeIter *iter)
+static gboolean
+chanview_free_ch (GtkTreeModel *model, GtkTreePath *path, GtkTreeIter *iter, gpointer data)
 {
 	chan *ch;
-
-	gtk_tree_model_get (GTK_TREE_MODEL (cv->store), iter, COL_CHAN, &ch, -1);
-	g_free (ch);
+	gtk_tree_model_get (model, iter, COL_CHAN, &ch, -1);
+	if (ch)
+	{
+		chan_discord_end (ch);
+		g_free (ch);
+	}
+	return FALSE;
 }
 
 static void
-chanview_destroy_store (chanview *cv)	/* free every (chan *) in the store */
+chanview_destroy_store (chanview *cv)
 {
-	model_foreach_1 (GTK_TREE_MODEL (cv->store), (void *)chanview_free_ch, cv);
+	gtk_tree_model_foreach (GTK_TREE_MODEL (cv->store), chanview_free_ch, NULL);
 	g_object_unref (cv->store);
 }
 
@@ -267,8 +250,8 @@ chanview_new (int type, int trunc_len, gboolean sort, gboolean use_icons,
 	chanview *cv;
 
 	cv = g_new0 (chanview, 1);
-	cv->store = gtk_tree_store_new (4, G_TYPE_STRING, G_TYPE_POINTER,
-											  PANGO_TYPE_ATTR_LIST, GDK_TYPE_PIXBUF);
+	cv->store = gtk_tree_store_new (5, G_TYPE_STRING, G_TYPE_POINTER,
+											  PANGO_TYPE_ATTR_LIST, GDK_TYPE_PIXBUF, G_TYPE_UINT64);
 	cv->style = style;
 	cv->box = gtk_hbox_new (0, 0);
 	cv->trunc_len = trunc_len;
@@ -347,6 +330,159 @@ chanview_find_parent (chanview *cv, void *family, GtkTreeIter *search_iter, chan
 	return FALSE;
 }
 
+void
+chan_discord_end (chan *guild)
+{
+	if (guild->order)
+	{
+		g_free (guild->order->name);
+		g_clear_pointer (&guild->order, g_free);
+	}
+}
+
+void
+chan_discord_begin (chan *guild)
+{
+	chan_discord_end (guild);
+	guild->order = g_new0 (struct discord_order, 1);
+}
+
+void
+chan_discord_category (chan *guild, guint64 id, const char *name)
+{
+	struct discord_order *order = guild->order;
+	if (!order)
+		return;
+	g_free (order->name);
+	order->name = g_strdup (name);
+	order->category = id;
+	order->child = 0;
+	order->position++;
+}
+
+/* Rows before position have already been placed by this snapshot. Move
+ * only the rows that changed, keeping GTK's selection and expansion state. */
+static void
+discord_position (GtkTreeStore *store, GtkTreeIter *parent, GtkTreeIter *row, int position)
+{
+	GtkTreeModel *model = GTK_TREE_MODEL (store);
+	GtkTreePath *path = gtk_tree_model_get_path (model, row);
+	int current = gtk_tree_path_get_indices (path)[gtk_tree_path_get_depth (path) - 1];
+	GtkTreeIter at;
+	gtk_tree_path_free (path);
+	if (current != position && gtk_tree_model_iter_nth_child (model, &at, parent, position))
+	{
+		if (current > position)
+			gtk_tree_store_move_before (store, row, &at);
+		else
+			gtk_tree_store_move_after (store, row, &at);
+	}
+}
+
+void
+chan_discord_position (chan *root, chan *guild, int position)
+{
+	/* Move the complete subtree in place, keeping expansion and chat state. */
+	discord_position (root->cv->store, &root->iter, &guild->iter, position);
+}
+
+static int
+discord_next_row (chan *guild, GtkTreeIter *parent)
+{
+	struct discord_order *order = guild->order;
+	GtkTreeStore *store = guild->cv->store;
+	GtkTreeModel *model = GTK_TREE_MODEL (store);
+	GtkTreeIter row;
+	guint64 id;
+	int position;
+
+	*parent = guild->iter;
+	if (!order)
+		return -1;
+	if (!order->category)
+		return order->position++;
+
+	/* Categories are identified by their snowflakes, even if names repeat.
+	 * Create the group only when its first visible channel is inserted. */
+	position = order->position - 1;
+	if (gtk_tree_model_iter_children (model, &row, parent))
+	{
+		do
+		{
+			gtk_tree_model_get (model, &row, COL_CATEGORY, &id, -1);
+			if (id == order->category)
+			{
+				if (order->child == 0)
+				{
+					gtk_tree_store_set (store, &row, COL_NAME, order->name, -1);
+					discord_position (store, parent, &row, position);
+				}
+				*parent = row;
+				return order->child++;
+			}
+		}
+		while (gtk_tree_model_iter_next (model, &row));
+	}
+
+	PangoAttrList *attrs = pango_attr_list_new ();
+	pango_attr_list_insert (attrs, pango_attr_weight_new (PANGO_WEIGHT_BOLD));
+	gtk_tree_store_insert_with_values (store, &row, parent, position,
+	                                   COL_NAME, order->name, COL_CATEGORY, order->category,
+	                                   COL_ATTR, attrs, -1);
+	pango_attr_list_unref (attrs);
+	*parent = row;
+	order->child = 1;
+	return 0;
+}
+
+/* Removing the last channel also removes its now-empty category. */
+static void
+remove_row (chan *ch)
+{
+	GtkTreeStore *store = ch->cv->store;
+	GtkTreeModel *model = GTK_TREE_MODEL (store);
+	GtkTreeIter parent;
+	guint64 category = 0;
+	if (ch->discord && gtk_tree_model_iter_parent (model, &parent, &ch->iter))
+		gtk_tree_model_get (model, &parent, COL_CATEGORY, &category, -1);
+	gtk_tree_store_remove (store, &ch->iter);
+	if (category && !gtk_tree_model_iter_has_child (model, &parent))
+		gtk_tree_store_remove (store, &parent);
+}
+
+void
+chan_discord_update (chan *guild, chan *ch)
+{
+	GtkTreeStore *store = ch->cv->store;
+	GtkTreeModel *model = GTK_TREE_MODEL (store);
+	GtkTreeIter parent, old;
+	PangoAttrList *attrs;
+	guint64 category;
+	int position;
+
+	if (!guild->order || !gtk_tree_model_iter_parent (model, &old, &ch->iter))
+		return;
+	gtk_tree_model_get (model, &old, COL_CATEGORY, &category, -1);
+	position = discord_next_row (guild, &parent);
+	if (category == guild->order->category)
+	{
+		discord_position (store, &parent, &ch->iter, position);
+		return;
+	}
+
+	/* GtkTreeStore can only move siblings. Replace the row while keeping
+	 * the session, unread state, open history and any draft attached. */
+	gtk_tree_model_get (model, &ch->iter, COL_ATTR, &attrs, -1);
+	remove_row (ch);
+	gtk_tree_store_insert_with_values (store, &ch->iter, &parent, position,
+	                                   COL_NAME, ((session *)ch->userdata)->channel,
+	                                   COL_CHAN, ch, COL_PIXBUF, ch->icon, COL_ATTR, attrs, -1);
+	if (attrs)
+		pango_attr_list_unref (attrs);
+	if (ch->cv->focused == ch)
+		ch->cv->func_focus (ch);
+}
+
 static chan *
 chanview_add_real (chanview *cv, char *name, void *family, void *userdata,
 						 gboolean allow_closure, int tag, GdkPixbuf *icon,
@@ -356,14 +492,29 @@ chanview_add_real (chanview *cv, char *name, void *family, void *userdata,
 	GtkTreeIter iter;
 	gboolean has_parent = FALSE;
 
-	if (chanview_find_parent (cv, family, &parent_iter, avoid))
+	if (tag == 0 && ((session *)userdata)->server->discord_guild)
+	{
+		session *sess = userdata;
+		session *owner = discord_parent (sess);
+		int position = -1;
+		if (owner)
+		{
+			chan *parent = owner->res->tab;
+			if (sess->type == SESS_SERVER)
+				parent_iter = parent->iter;
+			else
+				position = discord_next_row (parent, &parent_iter);
+			has_parent = TRUE;
+		}
+		gtk_tree_store_insert (cv->store, &iter, has_parent ? &parent_iter : NULL, position);
+	}
+	else if (chanview_find_parent (cv, family, &parent_iter, avoid))
 	{
 		chanview_insert_sorted (cv, &iter, &parent_iter, userdata);
 		has_parent = TRUE;
-	} else
-	{
-		gtk_tree_store_append (cv->store, &iter, NULL);
 	}
+	else
+		gtk_tree_store_append (cv->store, &iter, NULL);
 
 	if (!ch)
 	{
@@ -373,6 +524,7 @@ chanview_add_real (chanview *cv, char *name, void *family, void *userdata,
 		ch->cv = cv;
 		ch->allow_closure = allow_closure;
 		ch->tag = tag;
+		ch->discord = tag == 0 && ((session *)userdata)->server->discord_guild;
 		ch->icon = icon;
 	}
 	memcpy (&(ch->iter), &iter, sizeof (iter));
@@ -392,17 +544,7 @@ chanview_add_real (chanview *cv, char *name, void *family, void *userdata,
 chan *
 chanview_add (chanview *cv, char *name, void *family, void *userdata, gboolean allow_closure, int tag, GdkPixbuf *icon)
 {
-	char *new_name;
-	chan *ret;
-
-	new_name = truncate_tab_name (name, cv->trunc_len);
-
-	ret = chanview_add_real (cv, new_name, family, userdata, allow_closure, tag, icon, NULL, NULL);
-
-	if (new_name != name)
-		g_free (new_name);
-
-	return ret;
+	return chanview_add_real (cv, name, family, userdata, allow_closure, tag, icon, NULL, NULL);
 }
 
 int
@@ -482,92 +624,53 @@ chan_set_color (chan *ch, PangoAttrList *list)
 void
 chan_rename (chan *ch, char *name, int trunc_len)
 {
-	char *new_name;
-
-	new_name = truncate_tab_name (name, trunc_len);
-
-	gtk_tree_store_set (ch->cv->store, &ch->iter, COL_NAME, new_name, -1);
-	ch->cv->func_rename (ch, new_name);
 	ch->cv->trunc_len = trunc_len;
-
-	if (new_name != name)
-		g_free (new_name);
+	gtk_tree_store_set (ch->cv->store, &ch->iter, COL_NAME, name, -1);
+	ch->cv->func_rename (ch, name);
 }
 
-/* this thing is overly complicated */
+/* Number real tabs in depth-first order, independent of expansion state. */
+struct chan_search
+{
+	chan *target;
+	int index;
+	int current;
+};
+
+static gboolean
+cv_find_cb (GtkTreeModel *model, GtkTreePath *path, GtkTreeIter *iter, gpointer data)
+{
+	struct chan_search *search = data;
+	chan *ch;
+
+	gtk_tree_model_get (model, iter, COL_CHAN, &ch, -1);
+	if (!ch)
+		return FALSE;
+	if (ch == search->target || search->current == search->index)
+	{
+		search->target = ch;
+		search->index = search->current;
+		return TRUE;
+	}
+	search->current++;
+	return FALSE;
+}
 
 static int
 cv_find_number_of_chan (chanview *cv, chan *find_ch)
 {
-	GtkTreeIter iter, inner;
-	chan *ch;
-	int i = 0;
-
-	if (gtk_tree_model_get_iter_first (GTK_TREE_MODEL (cv->store), &iter))
-	{
-		do
-		{
-			gtk_tree_model_get (GTK_TREE_MODEL (cv->store), &iter, COL_CHAN, &ch, -1);
-			if (ch == find_ch)
-				return i;
-			i++;
-
-			if (gtk_tree_model_iter_children (GTK_TREE_MODEL (cv->store), &inner, &iter))
-			{
-				do
-				{
-					gtk_tree_model_get (GTK_TREE_MODEL (cv->store), &inner, COL_CHAN, &ch, -1);
-					if (ch == find_ch)
-						return i;
-					i++;
-				}
-				while (gtk_tree_model_iter_next (GTK_TREE_MODEL (cv->store), &inner));
-			}
-		}
-		while (gtk_tree_model_iter_next (GTK_TREE_MODEL (cv->store), &iter));
-	}
-
-	return 0;	/* WARNING */
+	struct chan_search search = {find_ch, -1, 0};
+	gtk_tree_model_foreach (GTK_TREE_MODEL (cv->store), cv_find_cb, &search);
+	return MAX (0, search.index);
 }
-
-/* this thing is overly complicated too */
 
 static chan *
 cv_find_chan_by_number (chanview *cv, int num)
 {
-	GtkTreeIter iter, inner;
-	chan *ch;
-	int i = 0;
-
-	if (gtk_tree_model_get_iter_first (GTK_TREE_MODEL (cv->store), &iter))
-	{
-		do
-		{
-			if (i == num)
-			{
-				gtk_tree_model_get (GTK_TREE_MODEL (cv->store), &iter, COL_CHAN, &ch, -1);
-				return ch;
-			}
-			i++;
-
-			if (gtk_tree_model_iter_children (GTK_TREE_MODEL (cv->store), &inner, &iter))
-			{
-				do
-				{
-					if (i == num)
-					{
-						gtk_tree_model_get (GTK_TREE_MODEL (cv->store), &inner, COL_CHAN, &ch, -1);
-						return ch;
-					}
-					i++;
-				}
-				while (gtk_tree_model_iter_next (GTK_TREE_MODEL (cv->store), &inner));
-			}
-		}
-		while (gtk_tree_model_iter_next (GTK_TREE_MODEL (cv->store), &iter));
-	}
-
-	return NULL;
+	struct chan_search search = {NULL, num, 0};
+	if (num >= 0 && num < cv->size)
+		gtk_tree_model_foreach (GTK_TREE_MODEL (cv->store), cv_find_cb, &search);
+	return search.target;
 }
 
 static void
@@ -643,7 +746,8 @@ chan_remove (chan *ch, gboolean force)
 	}
 
 	ch->cv->size--;
-	gtk_tree_store_remove (ch->cv->store, &ch->iter);
+	remove_row (ch);
+	chan_discord_end (ch);
 	g_free (ch);
 	return TRUE;
 }

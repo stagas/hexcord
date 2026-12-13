@@ -46,6 +46,7 @@
 #include "xtext.h"
 #include "palette.h"
 #include "menu.h"
+#include "discord.h"
 #include "notifygui.h"
 #include "textgui.h"
 #include "fkeys.h"
@@ -86,7 +87,7 @@ static const GOptionEntry gopt_entries[] =
  {"url",	 0,  G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &arg_url, N_("Open an irc://server:port/channel?key URL"), "URL"},
  {"command",	'c', 0, G_OPTION_ARG_STRING,	&arg_command, N_("Execute command:"), "COMMAND"},
 #ifdef USE_DBUS
- {"existing",	'e', 0, G_OPTION_ARG_NONE,	&arg_existing, N_("Open URL or execute command in an existing HexChat"), NULL},
+ {"existing",	'e', 0, G_OPTION_ARG_NONE,	&arg_existing, N_("Open URL or execute command in an existing HexCord"), NULL},
 #endif
  {"minimize",	 0,  0, G_OPTION_ARG_INT,	&arg_minimize, N_("Begin minimized. Level 0=Normal 1=Iconified 2=Tray"), N_("level")},
  {"version",	'v', 0, G_OPTION_ARG_NONE,	&arg_show_version, N_("Show version information"), NULL},
@@ -344,6 +345,8 @@ fe_main (void)
 					G_CALLBACK(gtkosx_application_terminate), NULL);
 #endif
 
+	if (prefs.hex_discord_auto && !arg_dont_autoconnect && !arg_urls && !arg_url)
+		discord_startup ();
 	gtk_main ();
 
 	/* sleep for 2 seconds so any QUIT messages are not lost. The  */
@@ -355,6 +358,7 @@ fe_main (void)
 void
 fe_cleanup (void)
 {
+	discord_stop ();
 	/* it's saved when pressing OK in setup.c */
 	/*palette_save ();*/
 }
@@ -441,7 +445,7 @@ fe_new_window (session *sess, int focus)
 			tab = TRUE;
 	}
 
-	mg_changui_new (sess, NULL, tab, focus);
+	mg_changui_new (sess, NULL, tab || sess->server->discord_guild, focus);
 
 #ifdef WIN32
 	g_log_set_handler ("GLib", G_LOG_LEVEL_CRITICAL|G_LOG_LEVEL_WARNING, (GLogFunc)log_handler, 0);
@@ -691,9 +695,9 @@ fe_beep (session *sess)
 	{
 		ca_context_create (&ca_con);
 		ca_context_change_props (ca_con,
-										CA_PROP_APPLICATION_ID, "hexchat",
+										CA_PROP_APPLICATION_ID, "hexcord",
 										CA_PROP_APPLICATION_NAME, DISPLAY_NAME,
-										CA_PROP_APPLICATION_ICON_NAME, "hexchat", NULL);
+										CA_PROP_APPLICATION_ICON_NAME, "io.github.HexCord", NULL);
 	}
 
 	if (ca_context_play (ca_con, 0, CA_PROP_EVENT_ID, "message-new-instant", NULL) != 0)

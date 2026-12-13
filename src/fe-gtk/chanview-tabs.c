@@ -555,12 +555,33 @@ tab_click_cb (GtkWidget *wid, GdkEventButton *event, chan *ch)
 	return ch->cv->cb_contextmenu (ch->cv, ch, ch->tag, ch->userdata, event);
 }
 
+static char *
+tab_label (chan *ch, char *name)
+{
+	int max = ch->cv->trunc_len;
+	char *buf;
+
+	if (!ch->discord && max > 2 && g_utf8_strlen (name, -1) > max)
+	{
+		/* truncate long channel names */
+		buf = g_malloc (strlen (name) + 4);
+		g_utf8_strncpy (buf, name, max);
+		strcat (buf, "..");
+		return buf;
+	}
+
+	return name;
+}
+
 static void *
 cv_tabs_add (chanview *cv, chan *ch, char *name, GtkTreeIter *parent)
 {
 	GtkWidget *but;
 
-	but = gtk_toggle_button_new_with_label (name);
+	char *label = tab_label (ch, name);
+	but = gtk_toggle_button_new_with_label (label);
+	if (label != name)
+		g_free (label);
 	gtk_widget_set_name (but, "hexchat-tab");
 	g_object_set_data (G_OBJECT (but), "c", ch);
 	/* used to trap right-clicks */
@@ -793,12 +814,15 @@ cv_tabs_rename (chan *ch, char *name)
 {
 	PangoAttrList *attr;
 	GtkWidget *tab = ch->impl;
+	char *label = tab_label (ch, name);
 
 	attr = gtk_label_get_attributes (GTK_LABEL (gtk_bin_get_child (GTK_BIN (tab))));
 	if (attr)
 		pango_attr_list_ref (attr);
 
-	gtk_button_set_label (GTK_BUTTON (tab), name);
+	gtk_button_set_label (GTK_BUTTON (tab), label);
+	if (label != name)
+		g_free (label);
 	gtk_widget_queue_resize (gtk_widget_get_parent(gtk_widget_get_parent(gtk_widget_get_parent(tab))));
 
 	if (attr)

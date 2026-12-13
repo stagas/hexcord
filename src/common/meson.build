@@ -1,5 +1,6 @@
 common_sources = [
   'cfgfiles.c',
+  'profile.c',
   'chanopt.c',
   'ctcp.c',
   'dcc.c',
@@ -86,7 +87,7 @@ endif
 
 if get_option('plugin')
   common_deps += libgmodule_dep
-  install_headers('hexchat-plugin.h')
+  install_headers('hexchat-plugin.h', subdir: 'hexcord')
 endif
 
 hexchat_common = static_library('hexchatcommon',

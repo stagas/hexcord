@@ -35,7 +35,7 @@
 #include <io.h>
 #else
 #include <unistd.h>
-#define HEXCHAT_DIR "hexchat"
+#define HEXCHAT_DIR "hexcord"
 #endif
 
 #define DEF_FONT "Monospace 9"
@@ -322,7 +322,7 @@ get_xdir (void)
 			roaming_path = g_utf16_to_utf8 (roaming_path_wide, -1, NULL, NULL, NULL);
 			CoTaskMemFree (roaming_path_wide);
 
-			xdir = g_build_filename (roaming_path, "HexChat", NULL);
+			xdir = g_build_filename (roaming_path, "HexCord", NULL);
 
 			g_free (roaming_path);
 		}
@@ -390,6 +390,8 @@ const struct prefs vars[] =
 	{"dcc_send_fillspaces", P_OFFINT (hex_dcc_send_fillspaces), TYPE_BOOL},
 	{"dcc_stall_timeout", P_OFFINT (hex_dcc_stall_timeout), TYPE_INT},
 	{"dcc_timeout", P_OFFINT (hex_dcc_timeout), TYPE_INT},
+
+	{"discord_auto", P_OFFINT (hex_discord_auto), TYPE_BOOL},
 
 	{"flood_ctcp_num", P_OFFINT (hex_flood_ctcp_num), TYPE_INT},
 	{"flood_ctcp_time", P_OFFINT (hex_flood_ctcp_time), TYPE_INT},
@@ -924,7 +926,7 @@ make_config_dirs (void)
 		return -1;
 
 	buf = g_build_filename (get_xdir (), "addons", NULL);
-	if (g_mkdir (buf, 0700) != 0)
+	if (g_mkdir_with_parents (buf, 0700) != 0)
 	{
 		g_free (buf);
 		return -1;
@@ -932,7 +934,7 @@ make_config_dirs (void)
 	g_free (buf);
 
 	buf = g_build_filename (get_xdir (), HEXCHAT_SOUND_DIR, NULL);
-	if (g_mkdir (buf, 0700) != 0)
+	if (g_mkdir_with_parents (buf, 0700) != 0)
 	{
 		g_free (buf);
 		return -1;
